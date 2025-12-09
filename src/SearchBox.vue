@@ -1,13 +1,15 @@
 <template>
-  <div class="search-box">
+  <div class="search-box" ref="rootRef">
     <input
+      ref="inputRef"
       type="search"
       v-model="localQ"
       @input="onInput"
       placeholder="Поиск адреса или места"
       class="search-input"
+      autocomplete="off"
     />
-    <ul v-if="suggestions.length" class="suggestions">
+    <ul v-if="isOpen && suggestions.length" class="suggestions">
       <li
         v-for="(s, i) in suggestions"
         :key="s.id || i"
@@ -22,35 +24,92 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { ref, watch, onMounted, onUnmounted, nextTick } from 'vue';
 import { useGeocode, type Feature } from './useGeocode';
 
 const { q, suggestions, search, select } = useGeocode();
 const localQ = ref(q.value);
 
+// ui state
+const isOpen = ref(false);
+// флаг, чтобы пропустить следующий watch вызов (когда мы программно обновляем localQ)
+const skipNextSearch = ref(false);
+
+// refs для DOM (blurring / click outside)
+const inputRef = ref<HTMLInputElement | null>(null);
+const rootRef = ref<HTMLElement | null>(null);
+
 const emit = defineEmits<{ (e: 'select', payload: { feature: Feature; coords: [number, number] }): void }>();
 
-watch(localQ, (v) => search(v));
-
+// когда пользователь печатает — показываем подсказки и делаем поиск
 function onInput() {
+  isOpen.value = true;
   search(localQ.value);
 }
 
+// watch для localQ — но игнорируем 1 вызов, если мы программно меняли значение
+watch(localQ, (v) => {
+  if (skipNextSearch.value) {
+    skipNextSearch.value = false;
+    return;
+  }
+  // если строка пуста — закрываем
+  if (!v || v.trim().length === 0) {
+    isOpen.value = false;
+    suggestions.value = [];
+    return;
+  }
+  search(v);
+  isOpen.value = true;
+});
+
 function apply(index: number) {
   const res = select(index);
-  if (res) {
-    localQ.value = res.feature.place_name 
-      || res.feature.properties?.label 
-      || res.feature.text 
-      || '';
-    suggestions.value = [];
-    emit("select", res);
+  if (!res) return;
+
+  // чтобы при установленном localQ watch не дернул search снова — включаем флаг
+  skipNextSearch.value = true;
+
+  // устанавливаем текст в инпут
+  localQ.value =
+    res.feature.place_name ||
+    res.feature.properties?.label ||
+    res.feature.text ||
+    '';
+
+  // скрываем подсказки
+  suggestions.value = [];
+  isOpen.value = false;
+
+  // убираем фокус с инпута (на мобилках скроет клавиатуру)
+  nextTick(() => {
+    inputRef.value?.blur();
+  });
+
+  emit('select', res);
+}
+
+// закрытие выпадашки при клике вне компонента
+function onDocumentClick(e: MouseEvent) {
+  const root = rootRef.value;
+  if (!root) return;
+  const target = e.target as Node | null;
+  if (!target) return;
+  if (!root.contains(target)) {
+    isOpen.value = false;
   }
 }
 
+onMounted(() => {
+  document.addEventListener('click', onDocumentClick);
+});
+onUnmounted(() => {
+  document.removeEventListener('click', onDocumentClick);
+});
 </script>
 
 <style scoped>
+/* тот же CSS, что и у тебя */
 .search-box {
   position: absolute;
   top: 12px;
