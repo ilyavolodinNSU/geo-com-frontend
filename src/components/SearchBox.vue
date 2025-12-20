@@ -1,13 +1,15 @@
 <template>
-  <div class="search-box">
+  <div class="search-box" ref="rootRef">
     <input
+      ref="inputRef"
       type="search"
       v-model="localQ"
       @input="onInput"
       placeholder="Поиск адреса или места"
       class="search-input"
+      autocomplete="off"
     />
-    <ul v-if="suggestions.length" class="suggestions">
+    <ul v-if="isOpen && suggestions.length" class="suggestions">
       <li
         v-for="(s, i) in suggestions"
         :key="s.id || i"
@@ -22,45 +24,89 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue';
-import { useGeocode, type Feature } from './useGeocode';
+import { ref, watch, onMounted, onUnmounted, nextTick } from 'vue';
+import { useGeocode, type Feature } from '../composables/useGeocode';
 
 const { q, suggestions, search, select } = useGeocode();
 const localQ = ref(q.value);
 
+const isOpen = ref(false);
+const skipNextSearch = ref(false);
+
+const inputRef = ref<HTMLInputElement | null>(null);
+const rootRef = ref<HTMLElement | null>(null);
+
 const emit = defineEmits<{ (e: 'select', payload: { feature: Feature; coords: [number, number] }): void }>();
 
-watch(localQ, (v) => search(v));
-
 function onInput() {
+  isOpen.value = true;
   search(localQ.value);
 }
 
+watch(localQ, (v) => {
+  if (skipNextSearch.value) {
+    skipNextSearch.value = false;
+    return;
+  }
+  if (!v || v.trim().length === 0) {
+    isOpen.value = false;
+    suggestions.value = [];
+    return;
+  }
+  search(v);
+  isOpen.value = true;
+});
+
 function apply(index: number) {
   const res = select(index);
-  if (res) {
-    localQ.value = res.feature.place_name 
-      || res.feature.properties?.label 
-      || res.feature.text 
-      || '';
-    suggestions.value = [];
-    emit("select", res);
+  if (!res) return;
+
+  skipNextSearch.value = true;
+
+  localQ.value =
+    res.feature.place_name ||
+    res.feature.properties?.label ||
+    res.feature.text ||
+    '';
+
+  suggestions.value = [];
+  isOpen.value = false;
+
+  nextTick(() => {
+    inputRef.value?.blur();
+  });
+
+  emit('select', res);
+}
+
+function onDocumentClick(e: MouseEvent) {
+  const root = rootRef.value;
+  if (!root) return;
+  const target = e.target as Node | null;
+  if (!target) return;
+  if (!root.contains(target)) {
+    isOpen.value = false;
   }
 }
 
+onMounted(() => {
+  document.addEventListener('click', onDocumentClick);
+});
+onUnmounted(() => {
+  document.removeEventListener('click', onDocumentClick);
+});
 </script>
 
 <style scoped>
+
 .search-box {
-  position: absolute;
-  top: 12px;
-  left: 12px;
-  z-index: 999;
-  width: 30%;
+  position: relative;
+  width: 100%;
   background: #fff;
   border-radius: 8px;
   box-shadow: 0 6px 18px rgba(0,0,0,0.12);
   overflow: hidden;
+  box-sizing: border-box;
 }
 
 @media (max-width: 767px) {
