@@ -1,21 +1,25 @@
 <template>
   <div class="map-wrap">
-    <SearchBox @select="onSelect" />
+    <div class="controls">
+      <SearchBox @select="onSelect" />
+      <ChooseCategory v-model="selectedCategory" :categories="categories" />
+    </div>
+
     <div ref="mapContainer" class="map"></div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue';
+import { ref, onMounted, onUnmounted, watch } from 'vue';
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import SearchBox from './SearchBox.vue';
-import type { Feature } from './useGeocode';
+import ChooseCategory from './ChooseCategory.vue';
+import type { Feature } from '../composables/useGeocode';
 
 const MAPTILER_KEY = 'EKaVLp1b4ZHT1NWPoEyn';
 const INITIAL_CENTER: [number, number] = [83.101424, 54.855382];
 const INITIAL_ZOOM = 14;
-// Исправленный maxBounds: долгота в пределах [-180, 180], широта [-90, 90]
 const MAX_BOUNDS: [[number, number], [number, number]] = [
   [27.0, 41.0],
   [180.0, 82.0],
@@ -53,9 +57,7 @@ onMounted(() => {
     maxBounds: MAX_BOUNDS,
   });
 
-  map.addControl(new maplibregl.NavigationControl(), 'top-right');
 
-  // Выполняем сетевые вызовы и отображение маркеров только после полной загрузки стиля/карты
   map.on('load', async () => {
     try {
       await loadCategories();
@@ -63,14 +65,12 @@ onMounted(() => {
       console.error('Ошибка загрузки категорий на этапе load:', e);
     }
 
-    // Первичная загрузка точек
     try {
       loadPoints(map!.getBounds());
     } catch (e) {
       console.error('Ошибка при первичной загрузке точек:', e);
     }
 
-    // Пересчитываем точки при перемещении
     map!.on('moveend', () => {
       try {
         loadPoints(map!.getBounds());
@@ -86,8 +86,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
-  // удаляем все маркеры и карту
-  markers.forEach(m => m.remove());
+  markers.forEach((m) => m.remove());
   markers = [];
   marker?.remove();
   map?.remove();
@@ -101,15 +100,15 @@ async function loadCategories() {
   try {
     const res = await fetch('http://localhost:8080/api/categories');
     if (!res.ok) throw new Error(`Failed to load categories: ${res.status}`);
-    categories.value = await res.json();
+    const data: Category[] = await res.json();
+    categories.value = data || [];
     console.log('Категории:', categories.value);
-    // Если нужно — можно автоматически установить selectedCategory из первых категорий
+
     if (!selectedCategory.value) {
       const first = categories.value[0];
-      if (first) {
-        selectedCategory.value = first.key;
-      }
+      if (first) selectedCategory.value = first.key;
     }
+
   } catch (e) {
     console.error('loadCategories error:', e);
     throw e;
@@ -153,11 +152,10 @@ async function loadPoints(bounds: maplibregl.LngLatBounds) {
 }
 
 // ----------------------
-// Отображение маркеров
+// Отображение маркеров (только иконка, без текста)
 // ----------------------
 function displayMarkers() {
-  // Удаляем старые
-  markers.forEach(m => m.remove());
+  markers.forEach((m) => m.remove());
   markers = [];
 
   if (!map) return;
@@ -167,11 +165,14 @@ function displayMarkers() {
     return;
   }
 
-  retailPoints.value.forEach(point => {
+  retailPoints.value.forEach((point) => {
     const el = document.createElement('div');
     el.className = 'retail-marker';
 
-    const m = new maplibregl.Marker({ element: el })
+    const m = new maplibregl.Marker({
+      element: el,
+      anchor: 'bottom',
+    })
       .setLngLat([point.lon, point.lat])
       .addTo(map!);
 
@@ -205,13 +206,28 @@ function placeInitialMarker(coords: [number, number]) {
 function onSelect({ feature, coords }: { feature: Feature; coords: [number, number] }) {
   placeInitialMarker(coords);
 }
+
+// ----------------------
+// РЕАКТИВНО: при изменении категории — перезагружаем точки
+// ----------------------
+watch(selectedCategory, (newVal, oldVal) => {
+  console.log('selectedCategory changed', { oldVal, newVal });
+  if (!map) return;
+  loadPoints(map!.getBounds());
+});
 </script>
 
 <style>
 .map-wrap {
-  position: relative;
+  position: fixed;
+  inset: 0;
   width: 100%;
   height: 100vh;
+
+  font-size: 14px;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont,
+               'Segoe UI', Roboto, Ubuntu, 'Helvetica Neue', Arial,
+               sans-serif;
 }
 
 .map {
@@ -219,7 +235,24 @@ function onSelect({ feature, coords }: { feature: Feature; coords: [number, numb
   inset: 0;
 }
 
-/* Стили для маркера поиска */
+.controls {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 999;
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+@media (max-width: 767px) {
+  .controls { flex-direction: column; width: calc(100% - 24px); left: 12px; right: 12px; }
+}
+
+@media (min-width: 768px) {
+  .controls { flex-direction: row; }
+}
+
 .marker {
   width: 26px;
   height: 26px;
@@ -232,10 +265,11 @@ function onSelect({ feature, coords }: { feature: Feature; coords: [number, numb
 .retail-marker {
   width: 32px;
   height: 32px;
-  background-image: url('/icons/retail-point-marker.png'); /* public/icons/shop.svg */
+  background-image: url('/icons/retail-point-marker.png');
   background-size: contain;
   background-repeat: no-repeat;
   background-position: center;
   cursor: pointer;
+  user-select: none;
 }
 </style>

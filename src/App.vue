@@ -3,7 +3,7 @@
 </template>
 
 <script setup lang="ts">
-import Map from './Map.vue';
+import Map from './components/Map.vue';
 </script>
 
 <style>
