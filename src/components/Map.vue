@@ -40,8 +40,49 @@ interface RetailPoint {
   name: string;
 }
 
+interface RentPoint {
+  lat: number;
+  lon: number;
+  name: string;
+}
+
+interface RecommendPoint {
+  lat: number;
+  lon: number;
+  name: string;
+}
+
+interface GeoJsonFeatureCollection {
+  type: 'FeatureCollection';
+  features: GeoJsonFeature[];
+}
+
+interface GeoJsonFeature {
+  type: 'Feature';
+  properties: {
+    color?: string;
+    [key: string]: any;
+  };
+  geometry: GeoJsonGeometry;
+}
+
+interface GeoJsonGeometry {
+  type: 'Polygon' | 'MultiPolygon';
+  coordinates: number[][][] | number[][][][];
+}
+
+interface GeoRecommendationResponse {
+  recommendedRentPoints: RentPoint[];
+  regularRentPoints: RentPoint[];
+  retailPoints: RetailPoint[];
+  zones: GeoJsonFeatureCollection;
+}
+
+
 const categories = ref<Category[]>([]);
 const selectedCategory = ref<string>('supermarket');
+const recommendPoints = ref<RecommendPoint[]>([]);
+const rentPoints = ref<RentPoint[]>([]);
 const retailPoints = ref<RetailPoint[]>([]);
 let markers: maplibregl.Marker[] = [];
 
@@ -98,7 +139,7 @@ onUnmounted(() => {
 // ----------------------
 async function loadCategories() {
   try {
-    const res = await fetch('http://localhost:8080/api/categories');
+    const res = await fetch('http://localhost:8081/geocommerce/api/categories');
     if (!res.ok) throw new Error(`Failed to load categories: ${res.status}`);
     const data: Category[] = await res.json();
     categories.value = data || [];
@@ -138,18 +179,37 @@ async function loadPoints(bounds: maplibregl.LngLatBounds) {
   console.log('Запрос точек с параметрами:', Object.fromEntries(params.entries()));
 
   try {
-    const res = await fetch(`http://localhost:8080/api/points?${params}`);
+    const res = await fetch(`http://localhost:8080/api/recommendations?${params}`);
     if (!res.ok) {
       throw new Error(`Failed to load points: ${res.status}`);
     }
-    const data = await res.json();
-    console.log('Ответ от backend (retailPoints):', data.retailPoints);
-    retailPoints.value = data.retailPoints || [];
+    const data: GeoRecommendationResponse = await res.json();
+
+    console.log('Ответ от backend:', data);
+
+    retailPoints.value = data.retailPoints ?? [];
+    rentPoints.value = data.regularRentPoints ?? [];
+    recommendPoints.value = data.recommendedRentPoints ?? [];
+
     displayMarkers();
+    drawZones(data.zones);
   } catch (e) {
     console.error('loadPoints error:', e);
   }
 }
+
+function createMarker(
+    point: { lat: number; lon: number },
+    className: string
+): maplibregl.Marker {
+  const el = document.createElement('div');
+  el.className = className;
+
+  return new maplibregl.Marker({ element: el, anchor: 'bottom' })
+      .setLngLat([point.lon, point.lat])
+      .addTo(map!);
+}
+
 
 // ----------------------
 // Отображение маркеров (только иконка, без текста)
@@ -160,24 +220,20 @@ function displayMarkers() {
 
   if (!map) return;
 
-  if (!retailPoints.value.length) {
-    console.log('retailPoints пуст — маркеры не создаются');
-    return;
-  }
+  // Retail
+  retailPoints.value.forEach((p) =>
+      markers.push(createMarker(p, 'retail-marker'))
+  );
 
-  retailPoints.value.forEach((point) => {
-    const el = document.createElement('div');
-    el.className = 'retail-marker';
+  // Обычная аренда
+  rentPoints.value.forEach((p) =>
+      markers.push(createMarker(p, 'rent-marker'))
+  );
 
-    const m = new maplibregl.Marker({
-      element: el,
-      anchor: 'bottom',
-    })
-      .setLngLat([point.lon, point.lat])
-      .addTo(map!);
-
-    markers.push(m);
-  });
+  // Рекомендованная аренда
+  recommendPoints.value.forEach((p) =>
+      markers.push(createMarker(p, 'recommend-marker'))
+  );
 }
 
 // ----------------------
@@ -206,6 +262,47 @@ function placeInitialMarker(coords: [number, number]) {
 function onSelect({ feature, coords }: { feature: Feature; coords: [number, number] }) {
   placeInitialMarker(coords);
 }
+
+// ----------------------
+// Заливка зоны
+// ----------------------
+function drawZones(geojson: any) {
+  if (!map) return;
+
+  // если source уже есть — обновляем данные
+  if (map.getSource('zones')) {
+    (map.getSource('zones') as maplibregl.GeoJSONSource).setData(geojson);
+    return;
+  }
+
+  map.addSource('zones', {
+    type: 'geojson',
+    data: geojson,
+  });
+
+  // заливка
+  map.addLayer({
+    id: 'zones-fill',
+    type: 'fill',
+    source: 'zones',
+    paint: {
+      'fill-color': ['get', 'color'], // цвет из properties
+      'fill-opacity': 0.35,
+    },
+  });
+
+  // границы зон (опционально)
+  map.addLayer({
+    id: 'zones-outline',
+    type: 'line',
+    source: 'zones',
+    paint: {
+      'line-color': '#000',
+      'line-width': 2,
+    },
+  });
+}
+
 
 // ----------------------
 // РЕАКТИВНО: при изменении категории — перезагружаем точки
@@ -272,4 +369,20 @@ watch(selectedCategory, (newVal, oldVal) => {
   cursor: pointer;
   user-select: none;
 }
+.rent-marker {
+  width: 30px;
+  height: 30px;
+  background-image: url('/icons/rent-marker.png');
+  background-size: contain;
+  background-repeat: no-repeat;
+}
+
+.recommend-marker {
+  width: 36px;
+  height: 36px;
+  background-image: url('/icons/recommend-marker.png');
+  background-size: contain;
+  background-repeat: no-repeat;
+}
+
 </style>
